@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   UploadCloud,
   Sparkles,
@@ -11,14 +11,50 @@ import {
   ClipboardCopy,
   CalendarClock,
   ShieldAlert,
+  Download,
+  FolderOpen,
+  Trash2,
 } from "lucide-react";
 import { useWorkspace } from "@/lib/workspace";
-import type { ContractClause } from "@/lib/types";
+import { getSupabase } from "@/lib/supabase";
+import { exportarAuditoriaContrato } from "@/lib/export";
+import {
+  listarDocumentosGenerados,
+  borrarDocumentoGenerado,
+  type DocumentoGenerado,
+} from "@/lib/documentosGenerados";
+import type { ContractAnalysis, ContractClause } from "@/lib/types";
 
 export function AuditoriaContractual() {
-  const { activeAnalysis, analysisLoading, analyzeContract } = useWorkspace();
+  const {
+    activeAnalysis,
+    analysisLoading,
+    analyzeContract,
+    docsGeneradosVersion,
+    mostrarAuditoriaGuardada,
+  } = useWorkspace();
   const [dragging, setDragging] = useState(false);
+  const [guardadas, setGuardadas] = useState<DocumentoGenerado[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Auditorías guardadas (se refresca al terminar una nueva).
+  useEffect(() => {
+    if (!getSupabase()) return;
+    void listarDocumentosGenerados("auditoria").then(setGuardadas);
+  }, [docsGeneradosVersion]);
+
+  const abrirGuardada = (d: DocumentoGenerado) => {
+    try {
+      mostrarAuditoriaGuardada(JSON.parse(d.contenido) as ContractAnalysis);
+    } catch {
+      /* registro corrupto: se ignora */
+    }
+  };
+
+  const eliminarGuardada = async (id: string) => {
+    setGuardadas((prev) => prev.filter((d) => d.id !== id));
+    await borrarDocumentoGenerado(id);
+  };
 
   const ingest = (list: FileList | null) => {
     if (!list || !list.length) return;
@@ -34,9 +70,11 @@ export function AuditoriaContractual() {
     riskPct >= 70 ? "bg-danger-soft" : riskPct >= 40 ? "bg-warning-soft" : "bg-success/10";
 
   return (
-    <div className="flex h-full overflow-hidden">
-      {/* Left sidebar — dropzone */}
-      <div className="flex w-[22vw] min-w-[268px] max-w-[360px] shrink-0 flex-col border-r border-hairline bg-aside p-4">
+    // Móvil: una sola columna que scrollea (dropzone arriba, resultado abajo).
+    // Desktop (md+): dos paneles, el de resultados con su propio scroll.
+    <div className="flex h-full flex-col overflow-y-auto scroll-zone md:flex-row md:overflow-hidden">
+      {/* Panel de carga — arriba en móvil, lateral en desktop */}
+      <div className="flex w-full shrink-0 flex-col border-b border-hairline bg-aside p-4 md:w-[22vw] md:min-w-[268px] md:max-w-[360px] md:border-b-0 md:border-r">
         <h2 className="mb-1 font-serif text-base font-semibold text-ink">Auditoría Contractual</h2>
         <p className="mb-4 text-xs text-ink-muted">Arrastra un contrato para analizar sus cláusulas</p>
 
@@ -86,14 +124,50 @@ export function AuditoriaContractual() {
                 {riskPct >= 70 ? "Alto — requiere negociación urgente" : riskPct >= 40 ? "Moderado — revisar cláusulas señaladas" : "Bajo — contrato equilibrado"}
               </p>
             </div>
+            <button
+              onClick={() => exportarAuditoriaContrato(activeAnalysis)}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-semibold text-white shadow-tactile transition-all hover:bg-accent-hover active:translate-y-px cursor-pointer"
+            >
+              <Download size={15} />
+              Exportar a PDF
+            </button>
           </div>
         ) : null}
+
+        {/* Auditorías guardadas */}
+        {guardadas.length > 0 && (
+          <div className="mt-5 border-t border-hairline pt-4">
+            <p className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
+              <FolderOpen size={12} /> Auditorías guardadas ({guardadas.length})
+            </p>
+            <ul className="space-y-1">
+              {guardadas.map((d) => (
+                <li key={d.id} className="group flex items-center gap-1">
+                  <button
+                    onClick={() => abrirGuardada(d)}
+                    className="flex min-h-[44px] min-w-0 flex-1 items-center rounded-lg px-2 text-left text-[12px] text-ink transition-colors hover:bg-accent-soft hover:text-accent cursor-pointer"
+                    title={`Ver auditoría: ${d.nombre}`}
+                  >
+                    <span className="truncate">{d.nombre}</span>
+                  </button>
+                  <button
+                    onClick={() => eliminarGuardada(d.id)}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-danger-soft hover:text-danger cursor-pointer"
+                    aria-label={`Eliminar auditoría ${d.nombre}`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
-      {/* Right content — 4-block grid */}
-      <div className="flex-1 overflow-y-auto scroll-zone p-5">
+      {/* Resultados — abajo en móvil, panel derecho en desktop */}
+      <div className="flex-1 p-5 md:overflow-y-auto md:scroll-zone">
         {!activeAnalysis && !analysisLoading ? (
-          <div className="flex h-full flex-col items-center justify-center text-center">
+          <div className="flex min-h-[240px] flex-col items-center justify-center text-center md:h-full">
             <span className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-accent-soft text-accent">
               <FileSearch size={28} strokeWidth={1.5} />
             </span>
@@ -103,7 +177,7 @@ export function AuditoriaContractual() {
             </p>
           </div>
         ) : analysisLoading ? (
-          <div className="grid h-full place-items-center">
+          <div className="grid min-h-[240px] place-items-center md:h-full">
             <div className="flex flex-col items-center gap-3">
               <Loader2 size={28} className="animate-spin text-accent" />
               <p className="text-sm text-ink-muted">Procesando documento…</p>

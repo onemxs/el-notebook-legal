@@ -119,6 +119,7 @@ interface WorkspaceState {
   docGenLoading: boolean;
   docsGeneradosVersion: number;
   mostrarDocumentoGuardado: (html: string) => void;
+  mostrarAuditoriaGuardada: (a: ContractAnalysis) => void;
 }
 
 interface WorkspaceCtx extends WorkspaceState {
@@ -945,8 +946,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void (async () => {
       const real = await revisarContratoAI(file);
       if (real) {
-        setActiveAnalysis(real);
+        const conArchivo = { ...real, archivo: file.name };
+        setActiveAnalysis(conArchivo);
         setAnalysisLoading(false);
+        // Persistir la auditoría para poder reabrirla después.
+        if (cloudRef.current) {
+          void guardarDocumentoGenerado({
+            tipo: "auditoria",
+            nombre: file.name,
+            contenido: JSON.stringify(conArchivo),
+          }).then((id) => {
+            if (id) setDocsGeneradosVersion((v) => v + 1);
+          });
+        }
         return;
       }
       demoContractAnalysis();
@@ -1291,6 +1303,12 @@ ${notesHtml}
   // Reabrir un documento de Notaría Express guardado en el visor.
   const mostrarDocumentoGuardado = useCallback((html: string) => setDocumentPreview(html), []);
 
+  // Reabrir una auditoría de contrato guardada.
+  const mostrarAuditoriaGuardada = useCallback((a: ContractAnalysis) => {
+    setActiveAnalysis(a);
+    setAnalysisLoading(false);
+  }, []);
+
   const setEditorHtml = useCallback((html: string) => setEditorHtmlState(html), []);
 
   const casePartiesRef = useRef(caseParties);
@@ -1431,6 +1449,7 @@ ${notesHtml}
       docGenLoading,
       docsGeneradosVersion,
       mostrarDocumentoGuardado,
+      mostrarAuditoriaGuardada,
       analyzeContract,
       generateCustomDocument,
       setSelectedTemplate,
@@ -1469,6 +1488,7 @@ ${notesHtml}
       docGenLoading,
       docsGeneradosVersion,
       mostrarDocumentoGuardado,
+      mostrarAuditoriaGuardada,
       goHome,
       openCase,
       openCaseModal,

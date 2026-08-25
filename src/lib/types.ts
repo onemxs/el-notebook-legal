@@ -131,6 +131,7 @@ export interface ContractClause {
 
 export interface ContractAnalysis {
   riskScore: number; // 0 a 100
+  archivo?: string; // nombre del archivo auditado
   tipoContrato?: string;
   parties?: ExtractedField[];
   vigencia?: { inicio: string; fin: string; renovacion: string };

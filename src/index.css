@@ -247,6 +247,14 @@ body {
 /* ============================================================
    Print — judicial document layout (wide left margin for binding)
    ============================================================ */
+/* El contenedor de impresión solo existe para el PDF: nunca debe verse en
+   pantalla (si `afterprint` no llega a limpiarlo, quedaría un bloque suelto). */
+@media screen {
+  #print-root {
+    display: none;
+  }
+}
+
 @media print {
   body * {
     visibility: hidden;
