@@ -114,6 +114,8 @@ interface WorkspaceState {
   generatingDoc: boolean;
   activeAnalysis: ContractAnalysis | null;
   analysisLoading: boolean;
+  /** Motivo por el que falló la auditoría (nunca se inventa un resultado). */
+  analysisError: string | null;
   selectedTemplate: string | null;
   documentPreview: string;
   docGenLoading: boolean;
@@ -431,6 +433,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [caseDocContent, setCaseDocContent] = useState<string[]>([]);
   const [activeAnalysis, setActiveAnalysis] = useState<ContractAnalysis | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<string | null>(null);
   const [documentPreview, setDocumentPreview] = useState("");
   const [docGenLoading, setDocGenLoading] = useState(false);
@@ -939,29 +942,37 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return transcriptMapRef.current.get(fileId);
   }, []);
 
-  // Auditoría real vía /api/revisar-contrato; sin sesión/IA cae al ejemplo demo.
+  // Auditoría real vía /api/revisar-contrato.
+  // REGLA DE SEGURIDAD: con sesión iniciada JAMÁS se muestra un análisis de
+  // ejemplo — si el real falla se explica el motivo. Mostrar el análisis de otro
+  // contrato como si fuera el del usuario puede llevarlo a firmar a ciegas.
+  // El ejemplo solo existe en modo demo (sin cuenta), donde no hay IA disponible.
   const analyzeContract = useCallback((file: File) => {
     setAnalysisLoading(true);
     setActiveAnalysis(null);
+    setAnalysisError(null);
     void (async () => {
-      const real = await revisarContratoAI(file);
-      if (real) {
-        const conArchivo = { ...real, archivo: file.name };
-        setActiveAnalysis(conArchivo);
-        setAnalysisLoading(false);
-        // Persistir la auditoría para poder reabrirla después.
-        if (cloudRef.current) {
-          void guardarDocumentoGenerado({
-            tipo: "auditoria",
-            nombre: file.name,
-            contenido: JSON.stringify(conArchivo),
-          }).then((id) => {
-            if (id) setDocsGeneradosVersion((v) => v + 1);
-          });
-        }
+      if (!cloudRef.current) {
+        demoContractAnalysis();
         return;
       }
-      demoContractAnalysis();
+      const res = await revisarContratoAI(file);
+      if (!res.ok) {
+        setAnalysisError(res.motivo);
+        setAnalysisLoading(false);
+        return;
+      }
+      const conArchivo = { ...res.data, archivo: file.name };
+      setActiveAnalysis(conArchivo);
+      setAnalysisLoading(false);
+      // Persistir la auditoría para poder reabrirla después.
+      void guardarDocumentoGenerado({
+        tipo: "auditoria",
+        nombre: file.name,
+        contenido: JSON.stringify(conArchivo),
+      }).then((id) => {
+        if (id) setDocsGeneradosVersion((v) => v + 1);
+      });
     })();
   }, []);
 
@@ -1307,6 +1318,7 @@ ${notesHtml}
   const mostrarAuditoriaGuardada = useCallback((a: ContractAnalysis) => {
     setActiveAnalysis(a);
     setAnalysisLoading(false);
+    setAnalysisError(null);
   }, []);
 
   const setEditorHtml = useCallback((html: string) => setEditorHtmlState(html), []);
@@ -1444,6 +1456,7 @@ ${notesHtml}
       members,
       activeAnalysis,
       analysisLoading,
+      analysisError,
       selectedTemplate,
       documentPreview,
       docGenLoading,
@@ -1483,6 +1496,7 @@ ${notesHtml}
       generatingDoc,
       activeAnalysis,
       analysisLoading,
+      analysisError,
       selectedTemplate,
       documentPreview,
       docGenLoading,

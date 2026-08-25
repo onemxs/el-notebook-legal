@@ -29,6 +29,7 @@ export function AuditoriaContractual() {
   const {
     activeAnalysis,
     analysisLoading,
+    analysisError,
     analyzeContract,
     docsGeneradosVersion,
     mostrarAuditoriaGuardada,
@@ -166,7 +167,28 @@ export function AuditoriaContractual() {
 
       {/* Resultados — abajo en móvil, panel derecho en desktop */}
       <div className="flex-1 p-5 md:overflow-y-auto md:scroll-zone">
-        {!activeAnalysis && !analysisLoading ? (
+        {analysisError && !analysisLoading ? (
+          /* Fallo del análisis: se explica el motivo. NUNCA se muestra el
+             análisis de otro contrato como si fuera el del usuario. */
+          <div className="flex min-h-[240px] flex-col items-center justify-center px-2 text-center md:h-full">
+            <span className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-danger-soft text-danger">
+              <AlertTriangle size={28} strokeWidth={1.5} />
+            </span>
+            <h3 className="text-base font-semibold text-ink">No se pudo analizar este contrato</h3>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-ink-muted">{analysisError}</p>
+            <p className="mt-4 max-w-md rounded-xl bg-elevated/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-subtle">
+              No mostramos ningún resultado para no darte el análisis de un contrato que no es el tuyo.
+              Tu documento no se guardó.
+            </p>
+            <button
+              onClick={() => inputRef.current?.click()}
+              className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-accent px-5 text-[13px] font-semibold text-white shadow-tactile transition-all hover:bg-accent-hover active:translate-y-px cursor-pointer"
+            >
+              <UploadCloud size={15} />
+              Intentar con otro archivo
+            </button>
+          </div>
+        ) : !activeAnalysis && !analysisLoading ? (
           <div className="flex min-h-[240px] flex-col items-center justify-center text-center md:h-full">
             <span className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-accent-soft text-accent">
               <FileSearch size={28} strokeWidth={1.5} />
@@ -185,13 +207,26 @@ export function AuditoriaContractual() {
           </div>
         ) : activeAnalysis ? (
           <div className="mx-auto max-w-5xl space-y-5">
+            {/* Modo demo: aviso imposible de confundir con un análisis real. */}
+            {activeAnalysis.source === "demo" && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning-soft px-3.5 py-3 text-warning">
+                <AlertTriangle size={17} className="mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-[13px] font-bold">Esto es un ejemplo, NO tu contrato</p>
+                  <p className="text-[12px] leading-relaxed opacity-90">
+                    Estás explorando sin cuenta, así que la IA no analizó tu archivo. Los datos de
+                    abajo son ficticios. Inicia sesión para auditar contratos reales.
+                  </p>
+                </div>
+              </div>
+            )}
             <div>
               <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
                 <FileText size={16} className="text-accent" />
                 {activeAnalysis.tipoContrato || "Resultados del análisis"}
                 {activeAnalysis.source === "demo" && (
-                  <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
-                    Ejemplo
+                  <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-warning">
+                    Ejemplo ficticio
                   </span>
                 )}
               </h3>

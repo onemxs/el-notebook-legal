@@ -140,19 +140,32 @@ function stripDocumentChrome(html: string): string {
     .trim();
 }
 
+/** Resultado de la auditoría: o el análisis REAL, o el motivo del fallo. */
+export type ResultadoAuditoria =
+  | { ok: true; data: ContractAnalysis }
+  | { ok: false; motivo: string };
+
 /**
  * Auditoría de contrato vía /api/revisar-contrato (Claude server-side).
- * Devuelve null si no hay sesión/IA o el formato no es legible — el caller
- * cae al análisis de ejemplo, igual que analyzeDocument.
+ *
+ * NUNCA inventa un resultado: si algo falla devuelve el motivo para que la UI
+ * lo diga con claridad. En una herramienta legal, mostrar el análisis de otro
+ * contrato como si fuera el del usuario es peor que no mostrar nada.
  */
-export async function revisarContratoAI(file: File): Promise<ContractAnalysis | null> {
+export async function revisarContratoAI(file: File): Promise<ResultadoAuditoria> {
   try {
+    if (file.size > MAX_MEDIA_BYTES) {
+      return {
+        ok: false,
+        motivo: `El archivo pesa ${(file.size / 1048576).toFixed(1)} MB y el límite para analizar es ${MAX_MEDIA_BYTES / 1048576} MB. Comprime el escaneado o sube solo las páginas del clausulado.`,
+      };
+    }
     const payload = await buildPayload(file);
     if (!payload) {
-      console.warn(
-        `[revisarContrato] "${file.name}" no es un formato legible (PDF, imagen, texto o .docx). Se usará el análisis de ejemplo.`,
-      );
-      return null;
+      return {
+        ok: false,
+        motivo: `No pude leer "${file.name}". Formatos admitidos: PDF, imagen, texto o Word (.docx). El formato .doc antiguo no es legible.`,
+      };
     }
     const res = await fetch("/api/revisar-contrato", {
       method: "POST",
@@ -160,19 +173,29 @@ export async function revisarContratoAI(file: File): Promise<ContractAnalysis | 
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      console.error(
-        res.status === 401
-          ? "[revisarContrato] La auditoría con IA requiere sesión — en modo demo se usa el análisis de ejemplo."
-          : `[revisarContrato] /api/revisar-contrato respondió HTTP ${res.status}. Se usará el análisis de ejemplo.`,
-      );
-      return null;
+      const detalle = await res.json().catch(() => null);
+      const codigo = detalle?.error ?? "";
+      console.error(`[revisarContrato] HTTP ${res.status} · ${codigo}`);
+      if (res.status === 401) return { ok: false, motivo: "Tu sesión expiró. Vuelve a iniciar sesión para analizar contratos." };
+      if (res.status === 429) return { ok: false, motivo: "Alcanzaste el límite de análisis por hora. Espera unos minutos e inténtalo de nuevo." };
+      if (res.status === 403) return { ok: false, motivo: "El uso de IA está suspendido en esta cuenta. Contacta al administrador." };
+      if (codigo === "respuesta_truncada_por_longitud")
+        return { ok: false, motivo: "El contrato es muy extenso y el análisis quedó incompleto. Divídelo o sube solo el clausulado principal." };
+      if (codigo === "analisis_incompleto")
+        return { ok: false, motivo: "El análisis quedó incompleto. Vuelve a intentarlo; si persiste, sube solo el clausulado principal." };
+      if (res.status === 504 || codigo === "timeout")
+        return { ok: false, motivo: "El análisis tardó demasiado (contrato muy largo). Sube solo el clausulado o divídelo en partes." };
+      return { ok: false, motivo: "El servicio de análisis no respondió correctamente. Vuelve a intentarlo en un momento." };
     }
     const json = await res.json();
-    if (json?.error || typeof json?.riskScore !== "number") return null;
-    return json as ContractAnalysis;
+    if (json?.error || typeof json?.riskScore !== "number") {
+      console.error("[revisarContrato] respuesta inválida:", json?.error);
+      return { ok: false, motivo: "La respuesta del análisis llegó incompleta. Vuelve a intentarlo." };
+    }
+    return { ok: true, data: json as ContractAnalysis };
   } catch (e) {
     console.error("[revisarContrato] Falló la auditoría (red o excepción):", e);
-    return null;
+    return { ok: false, motivo: "No se pudo conectar con el servicio de análisis. Revisa tu conexión e inténtalo de nuevo." };
   }
 }
 
