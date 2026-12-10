@@ -6,9 +6,13 @@ import { pipeline, env, type AutomaticSpeechRecognitionPipeline } from "@xenova/
 
 env.allowLocalModels = false; // pull the quantized model from the HF hub (cached after the first run)
 
-// ponytail: whisper-base = solid Spanish at a modest size. Swap to
-// "Xenova/whisper-tiny" for a lighter/faster first download (lower accuracy).
-const MODEL = "Xenova/whisper-base";
+// whisper-small: ~3x los parámetros de "base". Se eligió por exactitud, no por
+// tamaño — con "base" el modelo transcribía mal fechas y nombres (escribía
+// "2022" donde el audio decía "2026"), y aquí una fecha mal transcrita se
+// propaga a la línea del tiempo del expediente. La descarga es mayor, pero
+// ocurre una sola vez y queda en caché. Para equipos muy lentos, "Xenova/
+// whisper-base" sigue siendo la alternativa ligera.
+const MODEL = "Xenova/whisper-small";
 
 let asr: Promise<AutomaticSpeechRecognitionPipeline> | null = null;
 function getAsr() {
@@ -50,10 +54,11 @@ self.onmessage = async (e: MessageEvent<{ audio: Float32Array; index: number }>)
       // une por timestamps. Cortar a mano cada 30s partía palabras en el borde.
       chunk_length_s: CHUNK_S,
       stride_length_s: STRIDE_S,
-      // Whisper se atora repitiendo la misma frase cuando el audio trae
-      // silencios o mala calidad. Estos dos frenos son el remedio estándar.
-      no_repeat_ngram_size: 4,
-      repetition_penalty: 1.15,
+      // NO se usan repetition_penalty ni no_repeat_ngram_size a propósito.
+      // Medido con voz real: con repetition_penalty 1.15 el modelo TRUNCABA la
+      // declaración ("...y el pago" en lugar de "...y el pago de salarios
+      // caídos"). Perder palabras en un expediente es mucho peor que una frase
+      // repetida, y los bucles ya se colapsan después en colapsarRepeticiones.
       chunk_callback: () => {
         ventanas++;
         self.postMessage({ type: "window", index, ventanas, ventanasTotales });
