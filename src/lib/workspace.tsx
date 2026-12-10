@@ -135,7 +135,7 @@ interface WorkspaceCtx extends WorkspaceState {
   startCase: (branch: BranchId, name: string, extraction?: ExtractedCase, abogadoId?: string) => Promise<string>;
   toggleLaw: (lawId: string) => void;
   addFiles: (files: CaseFile[]) => void;
-  addTranscript: (fileName: string, text: string) => void;
+  addTranscript: (fileName: string, text: string, analizando?: boolean) => string;
   ingestTranscript: (fileName: string, text: string) => void;
   ingestDocument: (file: File) => void;
   seedFromExtraction: (fileName: string, res: ExtractedCase) => void;
@@ -684,20 +684,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // Finished local transcription: add it to the archivero, feed it to the
   // assistant context, and (cloud) persist only the TEXT to the case's documentos.
-  const addTranscript = useCallback((fileName: string, text: string) => {
+  // Devuelve el id del archivo creado para que quien analice después pueda
+  // apagar el indicador de "analizando".
+  const addTranscript = useCallback((fileName: string, text: string, analizando = false) => {
     const id = uid("f");
     const file: CaseFile = {
       id,
       name: fileName,
       kind: "text",
-      size: `${(text.length / 1024).toFixed(1)} KB`,
+      size: analizando ? "analizando…" : `${(text.length / 1024).toFixed(1)} KB`,
       addedAt: Date.now(),
+      analyzing: analizando,
     };
     setFiles((prev) => [file, ...prev]);
     setCaseDocContent((prev) => [...prev, text]);
     transcriptMapRef.current.set(id, text);
     const caso = currentCaseIdRef.current;
     if (caso) void guardarDocumento({ caso_id: caso, nombre: fileName, tipo: "transcription", contenido: text });
+    return id;
   }, []);
 
   const removeFile = useCallback((id: string) => {
@@ -809,23 +813,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
    */
   const ingestTranscript = useCallback(
     (fileName: string, text: string) => {
-      addTranscript(fileName, text);
+      const id = addTranscript(fileName, text, true);
       const branch = branchRef.current;
+      const listo = (size: string) =>
+        setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, analyzing: false, size } : f)));
+      const peso = `${(text.length / 1024).toFixed(1)} KB`;
       void (async () => {
         try {
           const archivo = new File([text], `${fileName}.txt`, { type: "text/plain" });
           const res = await analyzeDocument(archivo, branch);
           if (!res) {
             if (cloudRef.current) {
+              listo("sin analizar");
               setMessages((prev) => [...prev, fallaAnalisisMessage(fileName)]);
               return;
             }
+            listo("ejemplo");
             aplicarExtraccion(fileName, await analyzeExpediente(fileName, undefined, branch), true);
             return;
           }
+          listo(peso);
           aplicarExtraccion(fileName, res, true);
         } catch (error) {
           console.error("Error analizando la transcripción:", error);
+          listo("sin analizar");
           setMessages((prev) => [...prev, fallaAnalisisMessage(fileName)]);
         }
       })();

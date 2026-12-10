@@ -70,6 +70,29 @@ function rms(pcm: Float32Array): number {
   return Math.sqrt(sum / pcm.length);
 }
 
+// Etiquetas y frases que Whisper inventa cuando el audio calla. No son parte de
+// la declaración y en un expediente legal estorban, así que se quitan. Vienen de
+// los subtítulos con los que se entrenó el modelo.
+const ARTEFACTOS: RegExp[] = [
+  /[[(]\s*(m[úu]sica|music|aplausos|applause|risas|laughter|silencio|silence|ruido|inaudible|sonido)\s*[\])]/gi,
+  /[♪♫]+/g,
+  // Este crédito siempre viene al final del tramo; se consume la línea entera
+  // (si no, un dominio como "Amara.org" deja basura suelta).
+  /subt[íi]tulos?\s+(realizados?|creados?|por)\b.*$/gim,
+  /¡?\s*gracias por ver (el|este) v[íi]deo\s*!?/gi,
+];
+
+/** Quita las etiquetas de no-habla que Whisper alucina en los silencios. */
+export function quitarArtefactos(texto: string): string {
+  let t = texto;
+  for (const re of ARTEFACTOS) t = t.replace(re, " ");
+  return t
+    .replace(/\s+([,.;:])/g, "$1")
+    .replace(/([,.;:])\s*\1+/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 /**
  * Red de seguridad contra el bucle de Whisper: aunque ya lo frenamos en el
  * worker, si alguna frase o palabra queda repetida en cadena la colapsamos para
@@ -134,12 +157,15 @@ export async function transcribeVideo(
 
     const transcript = await new Promise<string>((resolve, reject) => {
       let i = 0;
-      const avisarAvance = () => {
-        const pct = Math.round((i / total) * 100);
+      // `dentro` es el avance fraccionario del lote en curso (0–1), para que la
+      // barra se mueva mientras se transcribe y no sólo al cerrar cada lote.
+      const avisarAvance = (dentro = 0) => {
+        const pct = Math.round(((i + dentro) / total) * 100);
+        const deLote = total > 1 ? ` · parte ${Math.min(i + 1, total)} de ${total}` : "";
         onProgress({
           status: "transcribing",
           progress: pct,
-          message: `Procesando audio localmente: ${pct}% completado…`,
+          message: `Transcribiendo audio localmente: ${pct}%${deLote}…`,
           partialText: parts.join("\n"),
         });
       };
@@ -165,8 +191,14 @@ export async function transcribeVideo(
             progress: m.progress,
             message: "Descargando motor de transcripción local (solo la primera vez)…",
           });
+        } else if (m.type === "ready") {
+          // El modelo quedó listo. Sin este aviso la UI se quedaba clavada en
+          // "Descargando…" durante todo el primer lote.
+          avisarAvance();
+        } else if (m.type === "window") {
+          avisarAvance(Math.min(m.ventanas / m.ventanasTotales, 0.95));
         } else if (m.type === "chunk") {
-          const limpio = m.text ? colapsarRepeticiones(m.text) : "";
+          const limpio = m.text ? colapsarRepeticiones(quitarArtefactos(m.text)) : "";
           if (limpio) parts.push(`[${mmss(m.index * BATCH_SECONDS)}] ${limpio}`);
           i++;
           avisarAvance();
