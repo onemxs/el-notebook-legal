@@ -29,7 +29,7 @@ const KIND_ICON: Record<CaseFileKind, typeof FileText> = {
 };
 
 export function ExpedienteDropzone() {
-  const { files, addFiles, addTranscript, ingestDocument, removeFile, caseName, getTranscriptContent } = useWorkspace();
+  const { files, addFiles, ingestTranscript, ingestDocument, removeFile, caseName, getTranscriptContent } = useWorkspace();
   const [dragging, setDragging] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [transcriptionProgress, setTranscriptionProgress] = useState<{
@@ -75,7 +75,9 @@ export function ExpedienteDropzone() {
       // Discard the video entry — the media is processed locally and never uploaded.
       removeFile(fileId);
       setTranscriptionProgress(null);
-      if (result) addTranscript(`Transcripción: ${videoFile.name}`, result.transcription);
+      // Guarda la transcripción Y la manda a analizar, para que el expediente
+      // salga con cronología, partes y resumen igual que con un documento.
+      if (result) ingestTranscript(`Transcripción: ${videoFile.name}`, result.transcription);
     } catch (error) {
       console.error("Error transcribing video:", error);
       setTranscriptionProgress(null);

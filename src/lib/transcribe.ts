@@ -23,7 +23,13 @@ const SUPPORTED_FORMATS = ["video/mp4", "video/quicktime", "video/x-matroska", "
 const MAX_VIDEO_SIZE = 2 * 1024 * 1024 * 1024; // 2GB (ponytail: client-side decode may hit
 // browser memory limits well before this on multi-hour files — no streaming demux here)
 const SAMPLE_RATE = 16000; // Whisper expects 16kHz mono PCM
-const CHUNK_SECONDS = 30; // Whisper's native window
+// Lote que mandamos al worker. El worker lo trocea internamente en ventanas de
+// 30s CON TRASLAPE, así que aquí conviene un lote grande: menos costuras (una
+// cada 5 min en vez de una cada 30s) y la barra de progreso sigue avanzando.
+const BATCH_SECONDS = 300;
+// Por debajo de este RMS el tramo es silencio. Transcribir silencio es la causa
+// #1 de que Whisper alucine y repita frases, así que esos tramos se omiten.
+const SILENCE_RMS = 0.0015;
 
 export function isVideoFile(file: File): boolean {
   return SUPPORTED_FORMATS.includes(file.type) || /\.(mp4|mov|mkv|webm|m4a|mp3|wav|ogg)$/i.test(file.name);
@@ -56,6 +62,42 @@ async function decodePcm16k(file: File): Promise<Float32Array> {
 const mmss = (sec: number) =>
   `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
 
+/** Nivel de señal del tramo, para distinguir voz de silencio. */
+function rms(pcm: Float32Array): number {
+  if (!pcm.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
+  return Math.sqrt(sum / pcm.length);
+}
+
+/**
+ * Red de seguridad contra el bucle de Whisper: aunque ya lo frenamos en el
+ * worker, si alguna frase o palabra queda repetida en cadena la colapsamos para
+ * que la transcripción sea legible. Deja hasta dos repeticiones seguidas.
+ */
+export function colapsarRepeticiones(texto: string): string {
+  // Palabra repetida 3+ veces en cadena ("gracias gracias gracias") → una.
+  let t = texto.replace(/\b(\p{L}+)(\s+\1\b){2,}/giu, "$1");
+  // Frase repetida en cadena → máximo dos.
+  const partes = t.split(/(?<=[.!?…])\s+/);
+  const out: string[] = [];
+  let anterior = "";
+  let repeticiones = 0;
+  for (const parte of partes) {
+    const clave = parte.trim().toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "");
+    if (clave && clave === anterior) {
+      repeticiones++;
+      if (repeticiones >= 2) continue;
+    } else {
+      anterior = clave;
+      repeticiones = 0;
+    }
+    out.push(parte);
+  }
+  t = out.join(" ");
+  return t.replace(/[ \t]{2,}/g, " ").trim();
+}
+
 export async function transcribeVideo(
   file: File,
   _casoId: string,
@@ -86,16 +128,34 @@ export async function transcribeVideo(
     }
 
     const worker = new Worker(new URL("./transcribe.worker.ts", import.meta.url), { type: "module" });
-    const chunkSamples = SAMPLE_RATE * CHUNK_SECONDS;
-    const total = Math.max(1, Math.ceil(pcm.length / chunkSamples));
+    const batchSamples = SAMPLE_RATE * BATCH_SECONDS;
+    const total = Math.max(1, Math.ceil(pcm.length / batchSamples));
     const parts: string[] = [];
 
     const transcript = await new Promise<string>((resolve, reject) => {
       let i = 0;
+      const avisarAvance = () => {
+        const pct = Math.round((i / total) * 100);
+        onProgress({
+          status: "transcribing",
+          progress: pct,
+          message: `Procesando audio localmente: ${pct}% completado…`,
+          partialText: parts.join("\n"),
+        });
+      };
       const sendNext = () => {
-        if (i >= total) return resolve(parts.join("\n").trim());
-        const slice = pcm.slice(i * chunkSamples, (i + 1) * chunkSamples);
-        worker.postMessage({ audio: slice, index: i }, [slice.buffer]);
+        // Los tramos en silencio se omiten: dárselos a Whisper es justamente lo
+        // que lo hace alucinar y repetir frases.
+        while (i < total) {
+          const slice = pcm.slice(i * batchSamples, (i + 1) * batchSamples);
+          if (rms(slice) >= SILENCE_RMS) {
+            worker.postMessage({ audio: slice, index: i }, [slice.buffer]);
+            return;
+          }
+          i++;
+          avisarAvance();
+        }
+        resolve(parts.join("\n").trim());
       };
       worker.onmessage = (e: MessageEvent) => {
         const m = e.data;
@@ -106,15 +166,10 @@ export async function transcribeVideo(
             message: "Descargando motor de transcripción local (solo la primera vez)…",
           });
         } else if (m.type === "chunk") {
-          if (m.text) parts.push(`[${mmss(m.index * CHUNK_SECONDS)}] ${m.text}`);
+          const limpio = m.text ? colapsarRepeticiones(m.text) : "";
+          if (limpio) parts.push(`[${mmss(m.index * BATCH_SECONDS)}] ${limpio}`);
           i++;
-          const pct = Math.round((i / total) * 100);
-          onProgress({
-            status: "transcribing",
-            progress: pct,
-            message: `Procesando audio localmente: ${pct}% completado…`,
-            partialText: parts.join("\n"),
-          });
+          avisarAvance();
           sendNext();
         } else if (m.type === "error") {
           reject(new Error(m.error));

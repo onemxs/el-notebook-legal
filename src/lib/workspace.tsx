@@ -136,6 +136,7 @@ interface WorkspaceCtx extends WorkspaceState {
   toggleLaw: (lawId: string) => void;
   addFiles: (files: CaseFile[]) => void;
   addTranscript: (fileName: string, text: string) => void;
+  ingestTranscript: (fileName: string, text: string) => void;
   ingestDocument: (file: File) => void;
   seedFromExtraction: (fileName: string, res: ExtractedCase) => void;
   removeFile: (id: string) => void;
@@ -284,6 +285,25 @@ function mergeEvents(prev: TimelineEvent[], next: TimelineEvent[]): TimelineEven
     }
   }
   return merged.sort(byChrono);
+}
+
+/**
+ * El análisis real falló. Se lo decimos tal cual y NO tocamos la cronología:
+ * un expediente con partes y fechas inventadas es peor que uno sin analizar.
+ */
+function fallaAnalisisMessage(fileName: string): ChatMessage {
+  return {
+    id: uid("m"),
+    role: "assistant",
+    content: [
+      `No pude analizar **${fileName}** con la IA, así que **no agregué nada a la línea del tiempo**.`,
+      "",
+      "No invento partes ni fechas: preferí dejar el expediente sin datos antes que llenarlo con información que no salió de tu documento. El archivo sí quedó guardado.",
+      "",
+      "Vuelve a intentarlo. Si sigue fallando, revisa que el documento sea legible (PDF con texto o escaneado nítido) y que tu sesión siga activa.",
+    ].join("\n"),
+    timestamp: Date.now(),
+  };
 }
 
 function ingestMessage(fileName: string, res: ExtractedCase): ChatMessage {
@@ -684,6 +704,54 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setFiles((prev) => prev.filter((f) => f.id !== id));
   }, []);
 
+  /**
+   * Aplica una extracción al expediente abierto: cronología, partes, resumen y
+   * aviso en el chat, y lo persiste. Lo comparten los documentos y las
+   * transcripciones de audio, para que ambos caminos den el mismo resultado.
+   * `yaPersistido` omite guardar el texto cuando ya se guardó aparte.
+   */
+  const aplicarExtraccion = useCallback(
+    (fileName: string, res: ExtractedCase, yaPersistido = false) => {
+      const events = eventsFromExtraction(res, fileName);
+      setIngestedEvents((prev) => mergeEvents(prev, events));
+      setTimeline((prev) => mergeEvents(prev ?? [], events));
+      setMessages((prev) => [...prev, ingestMessage(fileName, res)]);
+      if (res.parties?.length) {
+        setCaseParties((prev) => {
+          const keys = new Set(prev.map((p) => `${p.label}|${p.value}`));
+          const next = res.parties.filter((p) => !keys.has(`${p.label}|${p.value}`));
+          return next.length ? [...prev, ...next] : prev;
+        });
+      }
+      const docText = res.transcripcion || res.summary;
+      if (docText && !yaPersistido) setCaseDocContent((prev) => [...prev, docText]);
+      // Persist to the cloud case (best-effort) so it survives a reload.
+      const caso = currentCaseIdRef.current;
+      if (caso) {
+        if (docText && !yaPersistido) {
+          void guardarDocumento({
+            caso_id: caso,
+            nombre: fileName,
+            tipo: KIND_TO_TIPO[kindFromName(fileName)] ?? "text",
+            contenido: docText,
+          });
+        }
+        if (events.length)
+          void guardarTimelineEventos(
+            caso,
+            events.map((e) => ({
+              fecha: e.date,
+              iso: e.iso,
+              titulo: e.title,
+              detalle: e.detail,
+              severidad: e.severity,
+            })),
+          );
+      }
+    },
+    [],
+  );
+
   // Drop a document into an open case: add it, then let the AI extract its data,
   // surface it in the chat, and feed the detected dates into the timeline.
   const ingestDocument = useCallback((file: File) => {
@@ -704,47 +772,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const branch = branchRef.current;
     void (async () => {
       try {
-        // Real analysis with Claude when configured; demo responder otherwise.
-        const res =
-          (await analyzeDocument(file, branch)) ??
-          (await analyzeExpediente(fileName, undefined, branch));
+        const res = await analyzeDocument(file, branch);
+        if (!res) {
+          // Con sesión iniciada jamás rellenamos con el expediente de ejemplo.
+          if (cloudRef.current) {
+            setFiles((prev) =>
+              prev.map((f) => (f.id === id ? { ...f, analyzing: false, size: "sin analizar" } : f)),
+            );
+            setMessages((prev) => [...prev, fallaAnalisisMessage(fileName)]);
+            return;
+          }
+          const demo = await analyzeExpediente(fileName, undefined, branch);
+          setFiles((prev) =>
+            prev.map((f) => (f.id === id ? { ...f, analyzing: false, size: "ejemplo" } : f)),
+          );
+          aplicarExtraccion(fileName, demo);
+          return;
+        }
         setFiles((prev) =>
           prev.map((f) => (f.id === id ? { ...f, analyzing: false, size: "expediente" } : f)),
         );
-        const events = eventsFromExtraction(res, fileName);
-        setIngestedEvents((prev) => mergeEvents(prev, events));
-        setTimeline((prev) => mergeEvents(prev ?? [], events));
-        setMessages((prev) => [...prev, ingestMessage(fileName, res)]);
-        if (res.parties?.length) {
-          setCaseParties((prev) => {
-            const keys = new Set(prev.map((p) => `${p.label}|${p.value}`));
-            const next = res.parties.filter((p) => !keys.has(`${p.label}|${p.value}`));
-            return next.length ? [...prev, ...next] : prev;
-          });
-        }
-        const docText = res.transcripcion || res.summary;
-        if (docText) setCaseDocContent((prev) => [...prev, docText]);
-        // Persist to the cloud case (best-effort) so it survives a reload.
-        const caso = currentCaseIdRef.current;
-        if (caso) {
-          void guardarDocumento({
-            caso_id: caso,
-            nombre: fileName,
-            tipo: KIND_TO_TIPO[kindFromName(fileName)] ?? "text",
-            contenido: docText,
-          });
-          if (events.length)
-            void guardarTimelineEventos(
-              caso,
-              events.map((e) => ({
-                fecha: e.date,
-                iso: e.iso,
-                titulo: e.title,
-                detalle: e.detail,
-                severidad: e.severity,
-              })),
-            );
-        }
+        aplicarExtraccion(fileName, res);
       } catch (error) {
         console.error("Error ingesting document:", error);
         setFiles((prev) =>
@@ -752,7 +800,38 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         );
       }
     })();
-  }, []);
+  }, [aplicarExtraccion]);
+
+  /**
+   * Audio/video transcrito: antes sólo se guardaba el texto, por eso el
+   * expediente quedaba sin análisis ni cronología. Ahora la transcripción pasa
+   * por el mismo análisis que un documento.
+   */
+  const ingestTranscript = useCallback(
+    (fileName: string, text: string) => {
+      addTranscript(fileName, text);
+      const branch = branchRef.current;
+      void (async () => {
+        try {
+          const archivo = new File([text], `${fileName}.txt`, { type: "text/plain" });
+          const res = await analyzeDocument(archivo, branch);
+          if (!res) {
+            if (cloudRef.current) {
+              setMessages((prev) => [...prev, fallaAnalisisMessage(fileName)]);
+              return;
+            }
+            aplicarExtraccion(fileName, await analyzeExpediente(fileName, undefined, branch), true);
+            return;
+          }
+          aplicarExtraccion(fileName, res, true);
+        } catch (error) {
+          console.error("Error analizando la transcripción:", error);
+          setMessages((prev) => [...prev, fallaAnalisisMessage(fileName)]);
+        }
+      })();
+    },
+    [addTranscript, aplicarExtraccion],
+  );
 
   // Seed the timeline from an already-analyzed extraction (e.g. the intake flow),
   // so the chronology is ready the moment the case is created — no re-analysis.
@@ -1433,6 +1512,7 @@ ${notesHtml}
       toggleLaw,
       addFiles,
       addTranscript,
+      ingestTranscript,
       ingestDocument,
       seedFromExtraction,
       removeFile,
@@ -1513,6 +1593,7 @@ ${notesHtml}
       toggleLaw,
       addFiles,
       addTranscript,
+      ingestTranscript,
       ingestDocument,
       seedFromExtraction,
       removeFile,

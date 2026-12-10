@@ -29,7 +29,18 @@ self.onmessage = async (e: MessageEvent<{ audio: Float32Array; index: number }>)
   const { audio, index } = e.data;
   try {
     const transcribe = await getAsr();
-    const out = await transcribe(audio, { language: "spanish", task: "transcribe" });
+    const out = await transcribe(audio, {
+      language: "spanish",
+      task: "transcribe",
+      // Que la librería haga el troceo: ventanas de 30s con 5s de traslape que
+      // une por timestamps. Cortar a mano cada 30s partía palabras en el borde.
+      chunk_length_s: 30,
+      stride_length_s: 5,
+      // Whisper se atora repitiendo la misma frase cuando el audio trae
+      // silencios o mala calidad. Estos dos frenos son el remedio estándar.
+      no_repeat_ngram_size: 4,
+      repetition_penalty: 1.15,
+    });
     const text = (Array.isArray(out) ? out[0]?.text : out?.text) ?? "";
     self.postMessage({ type: "chunk", index, text: text.trim() });
   } catch (err) {
