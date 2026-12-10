@@ -29,6 +29,23 @@ export function getSupabase(): SupabaseClient | null {
  * endpoints de IA — que ahora exigen sesión. Sin sesión devuelve {} y el server
  * responde 401 (el cliente degrada a datos de ejemplo / generador local).
  */
+
+/**
+ * Registra en consola un error de Postgres. Toda esta capa devolvía null o []
+ * sin decir nada: por eso un insert que fallaba durante meses parecía guardar.
+ * Devuelve true cuando hubo error, para usarlo en el return.
+ */
+function fallo<E extends { message?: string; code?: string; details?: string }>(
+  op: string,
+  error: E | null,
+): error is E {
+  if (!error) return false;
+  console.error(
+    `[supabase/${op}] ${error.code ?? ""} ${error.message ?? ""}${error.details ? ` · ${error.details}` : ""}`.trim(),
+  );
+  return true;
+}
+
 export async function authHeaders(): Promise<Record<string, string>> {
   const c = db();
   if (!c) return {};
@@ -131,7 +148,7 @@ export async function crearCaso(datos: {
     ])
     .select()
     .single();
-  return error ? null : (data as CasoRow);
+  return fallo("crearCaso", error) ? null : (data as CasoRow);
 }
 
 export async function obtenerCasos(): Promise<CasoRow[]> {
@@ -141,7 +158,7 @@ export async function obtenerCasos(): Promise<CasoRow[]> {
     .from("casos")
     .select("*")
     .order("creado_en", { ascending: false });
-  return error ? [] : (data as CasoRow[]);
+  return fallo("obtenerCasos", error) ? [] : (data as CasoRow[]);
 }
 
 export async function archiveCaso(id: string): Promise<boolean> {
@@ -166,7 +183,7 @@ export async function obtenerCaso(id: string): Promise<CasoRow | null> {
     .select("*")
     .eq("id", id)
     .maybeSingle();
-  return error ? null : (data as CasoRow);
+  return fallo("obtenerCaso", error) ? null : (data as CasoRow);
 }
 
 export async function guardarDocumento(datos: {
@@ -197,7 +214,7 @@ export async function guardarDocumento(datos: {
     ])
     .select()
     .single();
-  return error ? null : (data as DocumentoRow);
+  return fallo("guardarDocumento", error) ? null : (data as DocumentoRow);
 }
 
 export async function obtenerDocumentosCaso(caso_id: string): Promise<DocumentoRow[]> {
@@ -208,7 +225,7 @@ export async function obtenerDocumentosCaso(caso_id: string): Promise<DocumentoR
     .select("*")
     .eq("caso_id", caso_id)
     .order("creado_en", { ascending: false });
-  return error ? [] : (data as DocumentoRow[]);
+  return fallo("obtenerDocumentosCaso", error) ? [] : (data as DocumentoRow[]);
 }
 
 /** Actualiza campos editables del perfil del abogado (solo columnas con GRANT). */
@@ -226,7 +243,7 @@ export async function actualizarPerfil(patch: {
   const uid = userData.user?.id;
   if (!uid) return { error: "No autenticado." };
   const { error } = await c.from("perfiles").update(patch).eq("id", uid);
-  return error ? { error: error.message } : {};
+  return fallo("actualizarPerfil", error) ? { error: error.message } : {};
 }
 
 export interface TimelineRow {
@@ -263,7 +280,7 @@ export async function obtenerTimelineCaso(caso_id: string): Promise<TimelineRow[
     .select("fecha, iso, titulo, detalle, severidad")
     .eq("caso_id", caso_id)
     .order("iso", { ascending: true });
-  return error ? [] : (data as TimelineRow[]);
+  return fallo("obtenerTimelineCaso", error) ? [] : (data as TimelineRow[]);
 }
 
 export interface MensajeRow {
@@ -280,7 +297,7 @@ export async function obtenerMensajesCaso(caso_id: string): Promise<MensajeRow[]
     .select("rol, contenido, citas")
     .eq("caso_id", caso_id)
     .order("creado_en", { ascending: true });
-  return error ? [] : (data as MensajeRow[]);
+  return fallo("obtenerMensajesCaso", error) ? [] : (data as MensajeRow[]);
 }
 
 export async function guardarMensajeChat(datos: {
@@ -305,7 +322,7 @@ export async function guardarMensajeChat(datos: {
     ])
     .select("id")
     .single();
-  return error ? null : (data as { id: string });
+  return fallo("guardarMensajeChat", error) ? null : (data as { id: string });
 }
 
 /** Update ultima_conexion for the current user. */
@@ -336,7 +353,7 @@ export async function unirsePorCodigo(codigo: string): Promise<{ firmName?: stri
   const c = db();
   if (!c) return { error: "Sin conexión al Servidor Seguro." };
   const { data, error } = await c.rpc("unirse_por_codigo", { p_codigo: codigo });
-  if (error) return { error: error.message };
+  if (fallo("unirsePorCodigo", error)) return { error: error.message };
   return { firmName: (data as string) ?? undefined };
 }
 

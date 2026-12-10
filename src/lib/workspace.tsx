@@ -288,6 +288,25 @@ function mergeEvents(prev: TimelineEvent[], next: TimelineEvent[]): TimelineEven
 }
 
 /**
+ * El expediente no se pudo crear en la base. Hay que decirlo de inmediato: antes
+ * se seguía trabajando como si existiera y todo se perdía al refrescar.
+ */
+function fallaGuardadoMessage(nombre: string): ChatMessage {
+  return {
+    id: uid("m"),
+    role: "assistant",
+    content: [
+      `⚠️ **No pude guardar el expediente "${nombre}" en la nube.**`,
+      "",
+      "Puedes seguir trabajando, pero **lo que hagas aquí se perderá si refrescas la página**. No subas documentos ni grabaciones todavía.",
+      "",
+      "Revisa tu conexión y vuelve a crearlo. Si el problema sigue, el detalle del error quedó en la consola del navegador.",
+    ].join("\n"),
+    timestamp: Date.now(),
+  };
+}
+
+/**
  * El análisis real falló. Se lo decimos tal cual y NO tocamos la cronología:
  * un expediente con partes y fechas inventadas es peor que uno sin analizar.
  */
@@ -539,6 +558,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     async (next: BranchId, name: string, extraction?: ExtractedCase, abogadoId?: string) => {
       const finalName = name.trim() || `Caso ${BRANCHES[next].name}`;
       let id = uid("c");
+      let guardadoEnLaNube = !cloudRef.current; // en local no aplica
       if (cloudRef.current) {
         const row = await crearCaso({
           nombre: finalName,
@@ -551,16 +571,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           confianza: extraction?.confidence,
           abogado_asignado_id: abogadoId,
         });
-        if (row) id = row.id;
+        if (row) {
+          id = row.id;
+          guardadoEnLaNube = true;
+        }
       }
-      currentCaseIdRef.current = cloudRef.current ? id : null;
+      // Si el insert falló, el id de arriba es LOCAL y no existe en la base.
+      // Dejarlo como id de nube hacía que todo lo que se guardara después
+      // (documentos, cronología, chat) apuntara a un expediente fantasma y se
+      // perdiera al refrescar, sin un solo aviso.
+      currentCaseIdRef.current = guardadoEnLaNube && cloudRef.current ? id : null;
       setCases((prev) => [
-        { id, name: finalName, branch: next, updated: "ahora" },
+        {
+          id,
+          name: finalName,
+          branch: next,
+          updated: guardadoEnLaNube ? "ahora" : "sin guardar",
+        },
         ...prev.filter((c) => c.name !== finalName),
       ]);
       loadCase(next, finalName);
       setCaseModalOpen(false);
       setCaseModalPreset(null);
+      if (!guardadoEnLaNube) setMessages((prev) => [...prev, fallaGuardadoMessage(finalName)]);
       return id;
     },
     [loadCase],

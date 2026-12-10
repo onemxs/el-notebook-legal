@@ -7,8 +7,13 @@
 alter table public.perfiles
   add column if not exists ultima_conexion timestamptz;
 
+-- OJO: antes esto referenciaba auth.users(id) y FALLABA en el proyecto (no hay
+-- una sola FK al esquema auth en toda la base). La migración se detenía justo
+-- aquí, así que casos.abogado_asignado_id nunca existió y CADA creación de
+-- expediente fallaba en silencio. perfiles.id es la PK y es el mismo id de
+-- usuario, así que la referencia es equivalente y sí se puede crear.
 alter table public.casos
-  add column if not exists abogado_asignado_id uuid references auth.users (id) on delete set null;
+  add column if not exists abogado_asignado_id uuid references public.perfiles (id) on delete set null;
 
 create index if not exists idx_casos_abogado on public.casos (abogado_asignado_id);
 
